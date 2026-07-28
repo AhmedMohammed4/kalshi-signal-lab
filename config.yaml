@@ -1,0 +1,30 @@
+api:
+  base_url: "https://external-api.kalshi.com/trade-api/v2"
+  requests_per_second: 4
+
+data:
+  series_tickers: ["KXHIGHNY"]
+  max_markets: 500
+  lead_time_hours: 24
+  min_volume: 0
+
+split:
+  method: "fraction"       # "fraction" or "date"
+  train_fraction: 0.70
+  split_date: null         # ISO date string if method == "date"
+
+signal:
+  method: "isotonic"       # "isotonic" or "platt"
+  n_bins: 10
+
+backtest:
+  edge_threshold: 0.03
+  kelly_fraction: 0.25
+  fee_coef: 0.07
+  bankroll_start: 1000.0
+  flat_stake: 10.0
+
+run:
+  seed: 42
+  out_dir: "results"
+  fig_dir: "figures"
