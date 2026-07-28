@@ -85,9 +85,15 @@ Three baselines run alongside the signal strategy:
 
 The markets are reasonably calibrated in aggregate. ECE of 3.8% means the average bin-level gap between predicted and realized probability is small. The high MCE (39.5%) reflects a few sparse high-probability bins with noisy estimates due to low counts.
 
+![Reliability Curve](figures/1_reliability_curve.png)
+
 **Recalibration**
 
 Isotonic regression fits train well (Brier 0.0881 vs raw 0.0968) but does not generalize - test Brier increases from 0.1079 to 0.1108. No exploitable recalibration edge exists in this dataset.
+
+**Favorite-longshot bias**
+
+![Longshot Bias](figures/2_longshot_bias.png)
 
 **Backtest - Kelly sizing, test split**
 
@@ -101,6 +107,14 @@ Isotonic regression fits train well (Brier 0.0881 vs raw 0.0968) but does not ge
 Final bankroll multiple (signal Kelly): **0.866x**.
 
 The signal strategy loses 3.3% net. Every strategy ends negative after fees. The bet-all baseline losing 34.4% demonstrates that Kalshi's 7% fee coefficient is aggressive enough to wipe out any strategy that doesn't have a genuine edge - which is exactly why the signal needs to clear that bar. It doesn't, at least here.
+
+![Equity Curves](figures/3_equity_curves.png)
+
+**Edge distribution and signal quality**
+
+![Edge Distribution](figures/4_edge_distribution.png)
+
+![Edge vs Return](figures/5_edge_vs_return.png)
 
 ---
 

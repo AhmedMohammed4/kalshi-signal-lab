@@ -1,6 +1,5 @@
 data/
-figures/*.png
-figures/*.jpg
+# figures are committed for README display
 __pycache__/
 *.pyc
 *.pyo
