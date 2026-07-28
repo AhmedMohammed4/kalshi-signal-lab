@@ -1,6 +1,16 @@
 # Kalshi Signal Lab
 
-A Python research pipeline evaluating pricing efficiency of resolved Kalshi prediction markets. The pipeline extracts market-implied probabilities from candlestick history at a fixed lead time before settlement, measures calibration (Brier score, ECE, favorite-longshot bias), fits an isotonic recalibration signal on older markets, and validates it out-of-sample on newer markets with strict time-based train/test splits, Kelly sizing, and Kalshi exchange fees. Results are reported gross and net of fees against naive baselines. This is a signal-validation study - not a trading system.
+Prediction markets are often described as the most efficient information aggregators available - crowds with real money on the line, pricing the probability of real-world events. But efficient doesn't mean perfect. This project asks a simple question: **are Kalshi's binary market prices actually well-calibrated, and if they're not, can you exploit the gap?**
+
+The answer, at least on this dataset, is no. But getting to that answer rigorously - with proper train/test discipline, real exchange fees, and honest baselines - is the point.
+
+---
+
+## What This Is
+
+A research pipeline that pulls resolved Kalshi prediction markets, extracts market-implied probabilities from historical candlestick data, measures how well-calibrated those prices are, trains a recalibration model on older markets, and tests whether trading the residual edge is profitable on newer markets - after fees.
+
+This is a signal-validation study, not a trading system. A clean null result with sound methodology is the goal, not a manufactured positive return.
 
 ---
 
@@ -8,111 +18,130 @@ A Python research pipeline evaluating pricing efficiency of resolved Kalshi pred
 
 Are Kalshi binary market prices well-calibrated, and does a systematic isotonic recalibration signal produce positive expected value out-of-sample after fees?
 
-This mirrors the process of validating an alpha signal before allocating capital: measure the raw signal (market price), check if it is biased, fit a correction model on historical data, and test whether the correction generalizes and survives transaction costs.
+This is the same process used to validate any alpha signal before allocating capital: measure the raw signal, test for bias, fit a correction, and see if the correction survives out-of-sample and survives transaction costs. Most don't.
 
 ---
 
 ## Data
 
-- **Source:** Kalshi REST API v2 (unauthenticated public endpoints)
-- **Series:** `KXHIGHNY` - NYC daily high temperature markets (multiple strike prices per day)
-- **N markets:** 408 | **Date range:** 2026-05-22 to 2026-07-28 (~67 days) | **Base rate YES:** 16.7%
-- **Market-implied probability extraction:** For each settled market, 1-hour candlesticks are fetched over the market's lifetime. The YES mid-price from the candle whose timestamp is closest to `close_time - lead_time_hours` (default 24 hours) is used as the market-implied probability `p`. No candles after the lead cutoff are used - this is a strict no-lookahead constraint. Markets with no valid candle at or before the cutoff are dropped.
-- **Candlestick data availability:** Kalshi retains candlestick history only for recently settled markets (within the past ~60-90 days). Older historical markets (pre-May 2026) return 404 on the candlestick endpoint. The pipeline uses only the 408 live-settled markets that confirmed candlestick availability.
+- **Source:** Kalshi REST API v2 (public, unauthenticated)
+- **Series:** `KXHIGHNY` - NYC daily high temperature markets, with multiple strike prices per day (above/below specific temperature thresholds)
+- **Markets:** 408 | **Date range:** May 22 - July 28, 2026 | **Base rate YES:** 16.7%
+- **How probabilities are extracted:** For each settled market, 1-hour candlesticks are pulled over the market's full lifetime. The YES mid-price from the candle closest to `close_time - 24 hours` is used as the market-implied probability `p`. No candles after that cutoff are used - strict no-lookahead. Markets with no candle at or before the cutoff are dropped.
+- **Data availability note:** Kalshi only retains candlestick history for recently settled markets (~60-90 day window). Older markets exist in the API but return 404 on the candlestick endpoint, limiting this study to the 408 markets with confirmed data.
 
 ---
 
 ## Methodology
 
-1. **Calibration measurement:** Brier score, log loss, ECE, MCE, and a reliability curve (mean predicted vs. mean outcome per equal-width probability bin). Favorite-longshot bias is measured as `mean_outcome - mean_pred` per bin.
+**1. Calibration measurement**
 
-2. **Time-based train/test split:** Markets are sorted by `close_time`. The oldest 70% form the train set; the newest 30% form the test set. No shuffling. The recalibration model is fit exclusively on train markets and evaluated on test markets it never saw.
+For each market, compare the market-implied probability `p` to the actual binary outcome `y`. Compute Brier score, log loss, ECE, MCE, and a reliability curve (mean predicted vs. mean outcome per probability bin). Measure favorite-longshot bias as `mean_outcome - mean_pred` per bin - positive means the market underpriced that region.
 
-3. **Recalibration (signal.py):**
-   - Isotonic regression (`sklearn.isotonic.IsotonicRegression`, increasing, out-of-bounds clipped) maps `market_prob -> recalibrated_prob` on train.
-   - Platt/logistic recalibration (`LogisticRegression` on `p -> y`) is computed as a comparison.
-   - Both TRAIN and TEST Brier are reported. If recalibration does not generalize, this is stated plainly.
+**2. Train/test split**
 
-4. **Bet selection:** For each test market, compute `EV_yes = q - p` and `EV_no = p - q`. Place a YES bet if `EV_yes > tau`, NO bet if `EV_no > tau` (tau = 0.03 default). No bet otherwise.
+Markets are sorted by `close_time`. The oldest 70% are train; the newest 30% are test. No shuffling. The signal model is fit exclusively on train markets and never touches test markets during fitting.
 
-5. **Position sizing:**
-   - **Kelly:** `f* = (q-p)/(1-p)` for YES, `f* = (p-q)/p` for NO. Apply fractional Kelly (0.25x). Contracts = floor(stake / price). Skip if contracts < 1.
-   - **Flat:** Fixed dollar amount risked per bet.
-   - Bankroll updated sequentially in chronological order.
+**3. Recalibration signal**
 
-6. **Fee model:** `fee = ceil_to_cent(fee_coef * C * P * (1-P))`, `fee_coef = 0.07`. Subtracted from gross P&L to get net P&L.
+Two models are fit on train only:
+- Isotonic regression (`sklearn`, monotone increasing) mapping `p -> recalibrated_q`
+- Platt scaling (logistic regression on `p -> y`) as a comparison
 
-7. **Performance metrics:** Total P&L, total staked, ROI, hit rate, per-bet Sharpe (`mean/std * sqrt(N)`), max drawdown, final bankroll multiple. Reported gross and net.
+Both train and test Brier scores are reported for each. If recalibration degrades on test, it says so.
 
-8. **Baselines:** Bet-every-market at market price (should be ~0 gross, negative net), random betting (seeded), always-favorite.
+**4. Bet selection**
+
+For each test market, compute `EV_yes = q - p` and `EV_no = p - q`. Place a YES bet if `EV_yes > tau` (default 0.03), a NO bet if `EV_no > tau`, otherwise no bet.
+
+**5. Position sizing**
+
+- **Kelly:** `f* = (q-p)/(1-p)` for YES bets, `f* = (p-q)/p` for NO bets. Quarter-Kelly applied. Bankroll updated sequentially in close-time order.
+- **Flat:** Fixed dollar stake per bet, for comparison.
+
+**6. Fee model**
+
+`fee = ceil_to_cent(0.07 * contracts * price * (1 - price))`. Applied at entry only. Net P&L = gross P&L - fee.
+
+**7. Baselines**
+
+Three baselines run alongside the signal strategy:
+- Bet every market at market price (should be ~0 gross, negative net - proves fees matter)
+- Random betting (seeded)
+- Always bet the favorite (side with p > 0.5)
 
 ---
 
 ## Results
 
-**Calibration (market_prob vs outcome, test split):**
-- Brier: 0.1079 | Log loss: 0.3335 | ECE: 0.0376 | MCE: 0.3950
+**Calibration - test split (N=123)**
 
-**Recalibration (isotonic regression, test split):**
-- Isotonic recalibration does NOT generalize out-of-sample (test Brier 0.1108 vs raw 0.1079). No exploitable recalibration edge.
+| Metric | Value |
+|--------|-------|
+| Brier score | 0.1079 |
+| Log loss | 0.3335 |
+| ECE | 0.0376 |
+| MCE | 0.3950 |
 
-**Backtest (Kelly sizing, test split, 123 markets, 57 bets placed):**
+The markets are reasonably calibrated in aggregate. ECE of 3.8% means the average bin-level gap between predicted and realized probability is small. The high MCE (39.5%) reflects a few sparse high-probability bins with noisy estimates due to low counts.
 
-| Strategy | N bets | ROI gross | ROI net | Hit rate | Sharpe (net) | Max DD |
-|----------|--------|-----------|---------|----------|--------------|--------|
+**Recalibration**
+
+Isotonic regression fits train well (Brier 0.0881 vs raw 0.0968) but does not generalize - test Brier increases from 0.1079 to 0.1108. No exploitable recalibration edge exists in this dataset.
+
+**Backtest - Kelly sizing, test split**
+
+| Strategy | Bets | ROI (gross) | ROI (net) | Hit rate | Sharpe | Max DD |
+|----------|------|-------------|-----------|----------|--------|--------|
 | Signal (isotonic) | 57 | -1.2% | -3.3% | 54.4% | -0.61 | 42.8% |
 | Bet-all baseline | 123 | -28.4% | -34.4% | 17.1% | -1.40 | 11.0% |
 | Random | 123 | -5.0% | -8.5% | 55.3% | -0.39 | 3.7% |
 | Always-favorite | 123 | +0.1% | -1.4% | 83.7% | -0.23 | 1.6% |
 
-Final bankroll multiple (signal Kelly): 0.866x. **The recalibration signal does not survive fees on this dataset.** The bet-all baseline confirms fees are punishing; even the always-favorite strategy ends negative after fees.
+Final bankroll multiple (signal Kelly): **0.866x**.
 
-Figures in `figures/`:
-- `1_reliability_curve.png` - calibration diagram
-- `2_longshot_bias.png` - per-bin bias bar chart
-- `3_equity_curves.png` - chronological bankroll
-- `4_edge_distribution.png` - histogram of q-p on test
-- `5_edge_vs_return.png` - edge vs realized return scatter
+The signal strategy loses 3.3% net. Every strategy ends negative after fees. The bet-all baseline losing 34.4% demonstrates that Kalshi's 7% fee coefficient is aggressive enough to wipe out any strategy that doesn't have a genuine edge - which is exactly why the signal needs to clear that bar. It doesn't, at least here.
 
 ---
 
 ## Limitations
 
-- **Candlestick availability and date range:** Kalshi retains candlestick data only for recently settled markets (~60-90 day window). This hard-limits the dataset to 408 markets and two months of data. The small N makes calibration estimates noisy and the signal more likely to be noise. Markets without data at the lead cutoff are dropped, selecting toward more active contracts.
-- **Lead-time sensitivity:** The 24-hour lead is arbitrary. Results may differ materially at 1-hour or 6-hour leads.
-- **Single platform:** Results apply only to Kalshi; other prediction markets may show different calibration.
-- **Fee coefficient assumption:** The 7% fee coefficient may not apply uniformly across all markets. Some markets use ~3.5%.
-- **No slippage modeled:** Fills are assumed at the recorded mid-price. Real fills may be worse, especially in thin markets.
-- **Modest N:** Calibration and signal estimates are noisy at small N.
-- **Regime generalization:** Isotonic recalibration fit on one period of markets may not generalize if market dynamics shift.
-- **No live trading:** This is a research study only. Past in-sample or out-of-sample results do not guarantee future profitability.
+- **Small N and short window:** 408 markets over two months is enough to measure calibration but not enough to confidently distinguish a real signal from noise. The isotonic overfit on train is likely a symptom of this.
+- **Candlestick retention:** Kalshi only keeps tick data for recently settled markets. This study cannot be extended backward without Kalshi providing historical data access.
+- **24-hour lead time:** Arbitrary choice. A 1-hour or 6-hour lead would test a different information set and may produce different results.
+- **Single series:** KXHIGHNY is one category. Temperature markets may behave differently from financial or political markets.
+- **No slippage:** All fills assumed at mid-price. Real execution would be worse, especially in thin markets at extreme probabilities.
+- **Fee coefficient:** 7% assumed uniformly. Kalshi uses ~3.5% on some markets.
+- **No live trading:** Research only. Historical out-of-sample results do not predict future performance.
 
 ---
 
 ## How to Run
 
 ```bash
+git clone https://github.com/AhmedMohammed4/kalshi-signal-lab
+cd kalshi-signal-lab
 pip install -r requirements.txt
 python scripts/run_pipeline.py all
 ```
 
 Individual stages:
 ```bash
-python scripts/run_pipeline.py collect   # fetch markets + candlesticks
-python scripts/run_pipeline.py build     # build dataset.parquet
-python scripts/run_pipeline.py analyze   # calibration + signal fitting
-python scripts/run_pipeline.py backtest  # run backtest + generate figures
+python scripts/run_pipeline.py collect    # fetch markets + candlesticks from Kalshi API
+python scripts/run_pipeline.py build      # clean and split the dataset
+python scripts/run_pipeline.py analyze    # calibration metrics + fit signal
+python scripts/run_pipeline.py backtest   # run backtest, generate figures and results
 ```
 
-Edit `config.yaml` to change series, lead time, Kelly fraction, fee coefficient, etc.
+Edit `config.yaml` to change the series, lead time, Kelly fraction, edge threshold, fee coefficient, or train/test split date.
 
-Run tests:
+Run the test suite:
 ```bash
 pytest tests/ -v
 ```
 
----
-
-## Resume Line
-
-> Built a Python research pipeline evaluating pricing efficiency of 408 resolved Kalshi prediction markets - extracting market-implied probabilities from candlestick history, measuring calibration (Brier 0.108, ECE 0.038) and favorite-longshot bias, then validating an isotonic-recalibration trading signal out-of-sample with strict time-based train/test splits, Kelly sizing, and exchange fees; the signal did not survive fees (-3.3% net ROI), consistent with an efficient market, reported honestly against naive baselines.
+Outputs:
+- `results/summary.md` - headline numbers
+- `results/results.csv` - strategy comparison table
+- `results/ledger.csv` - per-bet detail
+- `figures/` - five charts (reliability curve, longshot bias, equity curves, edge distribution, edge vs return)
